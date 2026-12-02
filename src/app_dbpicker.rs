@@ -1,6 +1,7 @@
 //! The database switcher in the title bar (child module of `app`): a search
-//! box over the server's databases. Same shape as the connection switcher; the
-//! kit's menu has no search, and a server can hold hundreds of databases.
+//! box over the server's databases, then New Database. Same shape as the
+//! connection switcher; the kit's menu has no search, and a server can hold
+//! hundreds of databases.
 
 use gpui_kit::component::input::InputEvent;
 
@@ -96,6 +97,27 @@ impl DbPicker {
     }
 }
 
+impl DbPicker {
+    /// Create a database named after the search text. The popover stays open
+    /// (with a hint) while there is no usable name.
+    fn new_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.query.read(cx).value().trim().to_string();
+        let taken = self.names.contains(&name);
+        let view = cx.global::<TuskHandle>().0.clone();
+        view.update(cx, |app, cx| {
+            if name.is_empty() {
+                app.toast_info("Type a name in the search box first.");
+            } else if taken {
+                app.toast_info(format!("Database “{name}” already exists."));
+            } else {
+                app.db_picker = None;
+                app.create_database(name, window, cx);
+            }
+            cx.notify();
+        });
+    }
+}
+
 impl Render for DbPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme().clone();
@@ -143,6 +165,30 @@ impl Render for DbPicker {
         .track_scroll(&self.scroll)
         .h(px(n.clamp(1, SHOWN) as f32 * row_h));
 
+        let typed = self.query.read(cx).value().trim().to_string();
+        let new_label = if typed.is_empty() {
+            "New Database…".to_string()
+        } else {
+            format!("New Database “{typed}”…")
+        };
+        let new_row = div()
+            .id("db-picker-new")
+            .w_full()
+            .h(px(row_h))
+            .px_2()
+            .mx_1()
+            .rounded(crate::theme::RADIUS_SM)
+            .flex()
+            .items_center()
+            .text_size(px(crate::settings::ui_text()))
+            .text_color(fg)
+            .hover(|d| d.bg(muted.opacity(0.12)))
+            .child(div().min_w_0().truncate().child(new_label))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.new_database(window, cx)),
+            );
+
         div()
             .w(px(WIDTH))
             .flex()
@@ -162,6 +208,8 @@ impl Render for DbPicker {
             } else {
                 list.into_any_element()
             })
+            .child(div().h(px(1.)).mx_1().bg(t.border))
+            .child(new_row)
     }
 }
 
@@ -175,5 +223,50 @@ impl TuskApp {
         window.defer(cx, move |window, cx| focus.focus(window, cx));
         self.db_picker = Some(picker);
         cx.notify();
+    }
+
+    /// `CREATE DATABASE`, after a confirmation. The list is refreshed so the
+    /// new database shows up in the picker; the current one stays open.
+    pub(super) fn create_database(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pool) = self.pool.clone() else {
+            return;
+        };
+        let answer = crate::dialog_keys::confirm(
+            window,
+            PromptLevel::Info,
+            &format!("Create database “{name}”?"),
+            None,
+            "Create",
+            cx,
+        );
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            if !answer.await {
+                return;
+            }
+            let sql = format!("CREATE DATABASE {}", db::quote_ident(&name));
+            let result = db::run_exec(&pool, &sql).await;
+            let dbs = match &result {
+                Ok(_) => db::fetch_databases(&pool).await.ok(),
+                Err(_) => None,
+            };
+            let _ = weak.update(cx, |this: &mut TuskApp, cx| {
+                match result {
+                    Ok(_) => {
+                        if let Some(dbs) = dbs {
+                            this.databases = dbs;
+                        }
+                        this.toast(true, format!("Created database {name}"));
+                    }
+                    Err(e) => this.toast(false, format!("Can't create {name}: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

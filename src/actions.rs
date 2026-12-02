@@ -179,6 +179,7 @@ pub fn bind_keys(cx: &mut App) {
         // input would otherwise keep it open).
         KeyBinding::new("escape", CloseOverlay, Some("DataTable > Input")),
         KeyBinding::new("escape", CloseOverlay, Some("PreviewSheet > Input")),
+        KeyBinding::new("escape", CloseOverlay, Some("NewDbSheet > Input")),
         KeyBinding::new("secondary-t", NewSqlTab, Some("TuskApp")),
         KeyBinding::new("secondary-w", CloseTab, Some("TuskApp")),
         KeyBinding::new("secondary-r", ReloadWorkspace, Some("TuskApp")),

@@ -306,6 +306,8 @@ pub struct TuskApp {
     conn_picker: Option<Entity<conn_picker::ConnPicker>>,
     /// The open database switcher in the title bar.
     db_picker: Option<Entity<db_picker::DbPicker>>,
+    /// The "New Database" name popup.
+    new_db: Option<db_picker::NewDb>,
     /// ⌥⌘P sheet: the pending SQL of the active tab.
     preview: Option<Entity<gpui_kit::component::input::EditorState>>,
     /// ⌘. sheet: the server's sessions.
@@ -421,6 +423,7 @@ impl TuskApp {
             ai: Default::default(),
             conn_picker: None,
             db_picker: None,
+            new_db: None,
             preview: None,
             processes: None,
             db_search: None,
@@ -2749,6 +2752,9 @@ impl TuskApp {
     fn on_close_overlay(&mut self, _: &CloseOverlay, w: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             self.close_palette(w, cx);
+        } else if self.new_db.is_some() {
+            self.new_db = None;
+            cx.notify();
         } else if self.preview.is_some() {
             self.preview = None;
             cx.notify();
@@ -4371,6 +4377,9 @@ impl Render for TuskApp {
             })
             .when(self.preview.is_some(), |this| {
                 this.child(gpui::deferred(self.render_preview(cx)).with_priority(4))
+            })
+            .when(self.new_db.is_some(), |this| {
+                this.child(gpui::deferred(self.render_new_db(cx)).with_priority(4))
             })
             .children(gpui_kit::component::Root::render_notification_layer(
                 window, cx,

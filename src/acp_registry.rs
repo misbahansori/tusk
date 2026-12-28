@@ -2,11 +2,12 @@
 //! packages, prebuilt archives) plus agents the user adds in settings.
 //!
 //! The registry list is cached under the app's data dir and refreshed once a
-//! day; installs land in `agents/<kind>/<id>/<version>` next to it. Downloads
-//! go through the system `curl`, archives are checked against their sha256
-//! and unpacked with `unzip` / `tar`.
+//! day; installs land in `agents/<kind>/<id>/<version>` next to it, and each
+//! new install removes the agent's other versions. Downloads go through the
+//! system `curl`, archives are checked against their sha256 and unpacked with
+//! `unzip` / `tar`.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
@@ -392,6 +393,45 @@ fn install_dir(kind: &str, spec: &AgentSpec) -> PathBuf {
     data_dir().join(kind).join(&spec.id).join(v)
 }
 
+/// Remove every install of agent `id` under `root` except `keep`. Looks in
+/// all kinds, since an agent can move from npm to a prebuilt binary. Best
+/// effort: a version that can't be removed is tried again after the next
+/// install.
+fn remove_other_versions(root: &Path, id: &str, keep: &Path) {
+    // The id comes from the downloaded registry: never let it name a folder
+    // outside `<root>/<kind>`.
+    let mut parts = Path::new(id).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
+        return;
+    }
+    // Compare real paths, so a version that resolves elsewhere is never
+    // mistaken for an old one.
+    let Ok(keep) = keep.canonicalize() else {
+        return;
+    };
+    for kind in ["npx", "bin", "uvx"] {
+        let Ok(versions) = std::fs::read_dir(root.join(kind).join(id)) else {
+            continue;
+        };
+        for entry in versions.flatten() {
+            let dir = entry.path();
+            // `file_type` doesn't follow symlinks: only real folders go.
+            if !entry.file_type().is_ok_and(|t| t.is_dir())
+                || dir.canonicalize().map_or(true, |d| keep.starts_with(d))
+            {
+                continue;
+            }
+            // The marker goes first: a half-removed version then reads as not
+            // installed.
+            let _ = std::fs::remove_file(dir.join(".ok"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 /// Is the agent ready to start without an install step?
 pub fn installed(spec: &AgentSpec) -> bool {
     match &spec.source {
@@ -456,6 +496,7 @@ pub fn resolve(spec: &AgentSpec) -> Result<AgentCommand> {
                     );
                 }
                 std::fs::write(dir.join(".ok"), b"")?;
+                remove_other_versions(&data_dir(), &spec.id, &dir);
             }
             let (name, _) = split_package(package);
             let pkg_dir = dir.join("node_modules").join(name);
@@ -515,6 +556,7 @@ pub fn resolve(spec: &AgentSpec) -> Result<AgentCommand> {
                 }
                 let _ = std::fs::remove_file(&file);
                 std::fs::write(dir.join(".ok"), b"")?;
+                remove_other_versions(&data_dir(), &spec.id, &dir);
             }
             let program = dir.join(cmd.trim_start_matches("./"));
             #[cfg(unix)]
@@ -576,6 +618,36 @@ mod tests {
         assert!(matches!(&l[1].source, Source::Binary { cmd, .. } if cmd == "./b"));
         assert!(matches!(&l[2].source, Source::Uvx { .. }));
         assert_eq!(l[2].name, "c");
+    }
+
+    #[test]
+    fn removes_only_other_versions_of_the_agent() {
+        let root = std::env::temp_dir().join(format!("tusk-agents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let install = |path: &str| {
+            let dir = root.join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(".ok"), b"").unwrap();
+            dir
+        };
+        let old_npx = install("npx/a/1.0");
+        let old_bin = install("bin/a/1.1");
+        let current = install("bin/a/1.2");
+        let other_agent = install("bin/b/1.0");
+
+        // An id that isn't a plain folder name removes nothing.
+        for id in ["", ".", "..", "../bin/a", "/"] {
+            remove_other_versions(&root, id, &current);
+        }
+        assert!(old_npx.exists() && old_bin.exists() && other_agent.exists());
+
+        remove_other_versions(&root, "a", &current);
+        assert!(!old_npx.exists());
+        assert!(!old_bin.exists());
+        assert!(current.join(".ok").exists());
+        assert!(other_agent.join(".ok").exists());
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
